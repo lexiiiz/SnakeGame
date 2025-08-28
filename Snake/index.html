@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>Pixel Snake — Wide Board (no snake/food on ready)</title>
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <!-- 仅用于外观布局的 Tailwind（与游戏逻辑无关） -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+      /* 让像素块保持清晰（不做抗锯齿插值）并让 canvas 成为块级元素 */
+      canvas {
+        display: block; /* 让 canvas 独占一行 */
+        image-rendering: pixelated; /* 放大时保持像素感（马赛克风） */
+        image-rendering: crisp-edges; /* 备用方案，让边缘更锐利 */
+      }
+      /* 小按钮动效：悬浮发光、按下轻微下沉 */
+      .btn-neo {
+        transition: box-shadow 0.2s, transform 0.1s;
+        /* 
+     transition = 定义过渡动画
+     box-shadow 0.2s = 当阴影 box-shadow 发生变化时，动画持续 0.2 秒
+     transform 0.1s = 当 transform（如缩放、旋转、移动）变化时，动画持续 0.1 秒
+     */
+      }
+      .btn-neo:hover {
+        box-shadow: 0 0 12px rgba(0, 255, 200, 0.35); /* 最后这个数字代表透明度 可以是0-1 */
+      }
+      .btn-neo:active {
+        transform: translateY(
+          1px
+        ); /* 按下的一瞬间 沿着y轴向下移动 有种会动的感觉 */
+      }
+    </style>
+  </head>
+
+  <body
+    class="min-h-screen bg-slate-900 text-teal-300 antialiased flex items-center justify-center p-4"
+  >
+    <div class="w-full max-w-[640px]">
+      <div
+        class="rounded-2xl border border-teal-500/30 bg-slate-800/60 p-4 md:p-6 shadow-xl backdrop-blur"
+      >
+        <!-- 顶部信息栏：标题 + 分数/最佳/等级 -->
+        <div class="flex items-center justify-between gap-3 mb-3">
+          <h1
+            class="text-xl md:text-2xl font-bold tracking-widest text-teal-300"
+          >
+            PIXEL SNAKE
+          </h1>
+          <div class="flex items-center gap-2 text-sm">
+            <span
+              class="px-2 py-1 rounded bg-slate-900/70 border border-teal-500/30"
+              >Score: <b id="score">0</b></span
+            >
+            <span
+              class="px-2 py-1 rounded bg-slate-900/70 border border-teal-500/30"
+              >Best: <b id="best">0</b></span
+            >
+            <span
+              class="px-2 py-1 rounded bg-slate-900/70 border border-teal-500/30"
+              >Lv: <b id="level">1</b></span
+            >
+          </div>
+        </div>
+
+        <!-- 游戏区域容器：固定为 480×320，避免右侧出现容器多余背景 -->
+        <div
+          class="relative mx-auto rounded-xl overflow-hidden border border-teal-500/40 w-[480px] h-[320px]"
+        >
+          <!-- 画布：逻辑尺寸与显示尺寸一致 -->
+          <canvas
+            id="game"
+            width="480"
+            height="320"
+            class="bg-slate-900 w-full h-full"
+          ></canvas>
+
+          <!-- 中心状态文案（只显示文字，不可点击；开场/结束时显示，游戏中隐藏） -->
+          <div
+            id="statusText"
+            class="pointer-events-none absolute inset-0 grid place-items-center text-center"
+          >
+            <div class="text-teal-200">
+              <div id="statusTitle" class="text-2xl font-bold">READY</div>
+              <div id="statusHelp" class="text-sm opacity-80">
+                Press Start / Space
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 控制区：只保留 Start，一个按钮搞定开始/重新开始 -->
+        <div class="mt-4 flex items-center justify-between gap-2">
+          <button
+            id="btnStart"
+            class="btn-neo px-4 py-2 rounded bg-teal-500/20 hover:bg-teal-500/30 border border-teal-400/40"
+          >
+            Start
+          </button>
+          <div class="text-xs text-teal-300/80">Space: Start / Restart</div>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      /* =========================================================
+       一、棋盘与颜色的“常量配置”（不会在运行时改变）
+       ========================================================= */
+      const W = 480; // 画布“宽度”（像素）
+      const H = 320; // 画布“高度”（像素）
+      const COLS = 30; // 棋盘列数（横向网格数）
+      const ROWS = 20; // 棋盘行数（纵向网格数）
+      const TILE = 16; // 单个网格的像素大小（16px）
+
+      // 绘制用颜色（纯显示层，不影响逻辑）
+      const COL_BG = '#0b1220'; // 背景色（深蓝黑）
+      const COL_GRID = '#0f1a2e'; // 网格线（淡色）
+      const COL_SNAKE = '#58f0c5'; // 蛇身颜色
+      const COL_HEAD = '#a7ffe7'; // 蛇头颜色（更亮）
+      const COL_FOOD = '#ff5c7a'; // 食物颜色
+
+      /* =========================================================
+       二、DOM 引用（获取页面元素，方便后续读写）
+       ========================================================= */
+      const canvas = document.getElementById('game'); // <canvas> 节点
+      const ctx = canvas.getContext('2d', { alpha: false }); // 2D 绘图上下文（alpha:false 清屏更干净）
+      const scoreEl = document.getElementById('score'); // 顶部：当前分数
+      const bestEl = document.getElementById('best'); // 顶部：历史最佳
+      const levelEl = document.getElementById('level'); // 顶部：等级
+      const statusWrap = document.getElementById('statusText'); // 居中状态文案容器
+      const statusTitle = document.getElementById('statusTitle'); // “READY / GAME OVER”标题
+      const statusHelp = document.getElementById('statusHelp'); // 小提示文字
+      const btnStart = document.getElementById('btnStart'); // Start 按钮
+
+      /* =========================================================
+       三、游戏“状态变量”（会在运行过程中改变）
+       ========================================================= */
+      let snake; // 蛇（数组，元素形如 {x:整数, y:整数}；最后一个元素是蛇头）
+      let dir, nextDir; // 方向：当前方向 dir、下一拍方向 nextDir；单位向量（如 {x:1,y:0} 代表向右）
+      let food; // 食物位置（同样是网格坐标对象）
+      let running = false; // 是否正在运行（true=在动；false=未开始或已结束）
+      let timerId = null; // setInterval() 返回的计时器 ID，便于停止/重启
+
+      let score = 0; // 当前分数
+      let level = 1; // 当前等级
+      let stepMs = 100; // 每步间隔毫秒（速度；越小越快）
+      const minStep = 60; // 最低步间隔（不让太快，保证可操作性）
+
+      // 从浏览器本地存储读取历史最佳分（没有则为 0），并更新到界面
+      let best = Number(localStorage.getItem('pixel-snake-best') || 0);
+      bestEl.textContent = best;
+
+      /* =========================================================
+       四、工具函数（小而常用的通用逻辑）
+       ========================================================= */
+      const rnd = (n) => Math.floor(Math.random() * n); // 取 [0,n) 的随机整数
+      const equal = (a, b) => a.x === b.x && a.y === b.y; // 比较两个坐标是否相同
+      const inBounds = (x, y) => x >= 0 && x < COLS && y >= 0 && y < ROWS; // 判断坐标是否在棋盘内
+
+      /* =========================================================
+       五、绘制层：把“状态”画到画布上（渲染）
+       ========================================================= */
+
+      // 画棋盘背景与网格（不画蛇和食物）
+      function drawBase() {
+        // 定义一个函数：用于“绘制底层背景与网格线”（不画蛇/食物）
+        // 1) 整块清屏并填充背景色，避免残影/条纹
+        ctx.fillStyle = COL_BG; // 设置当前“填充颜色”为背景色（COL_BG 是你在上方定义的常量，如 '#0b1220'）
+        ctx.fillRect(0, 0, W, H); // 用当前填充色，从画布左上角 (0,0) 开始，画一个宽 W、高 H 的实心矩形
+        // 这一步相当于“清屏 + 上底色”，确保上一帧内容被完全覆盖
+
+        // 2) 网格线（装饰，帮助视觉定位）
+        ctx.strokeStyle = COL_GRID; // 设置“描边颜色”为网格线颜色（COL_GRID，通常是较浅的线条色）
+        ctx.lineWidth = 1; // 设置线宽为 1 像素（canvas 里 1px 线条默认以路径居中绘制）
+        ctx.beginPath(); // 开始一条新的“路径”（path）：后续的 moveTo/lineTo 会被记录到这条路径里
+        // 好处：最后统一调用一次 stroke()，性能更好、颜色/线宽统一
+
+        for (let i = 1; i < COLS; i++) {
+          // 画“竖直分隔线”：i 从 1 到 COLS-1（不画最外侧边框，避免加粗）
+          const x = i * TILE; // 第 i 条竖线的 x 坐标：每格宽度为 TILE，所以第 i 条线在 i*TILE
+          ctx.moveTo(x, 0); // 把“画笔”抬起移动到 (x, 0)（不画线，仅移动起点到画布顶端）
+          ctx.lineTo(x, H); // 从 (x, 0) 画一条线到 (x, H)（竖直向下贯穿整个画布高度 H）
+        }
+
+        for (let j = 1; j < ROWS; j++) {
+          // 画“水平分隔线”：j 从 1 到 ROWS-1（同理不画最外侧边框）
+          const y = j * TILE; // 第 j 条横线的 y 坐标：每格高度为 TILE，所以第 j 条线在 j*TILE
+          ctx.moveTo(0, y); // 移动到 (0, y)（画布最左侧该行的位置）
+          ctx.lineTo(W, y); // 从 (0, y) 画到 (W, y)（水平向右贯穿整个画布宽度 W）
+        }
+
+        ctx.stroke(); // 一次性“描边”把上面路径里的所有线条画出来
+        // 注意：如果每画一条线就调用一次 stroke() 会更低效、也可能出现细微不一致
+      } // 函数结束
+
+      // 画一个“网格方块”（用于蛇段/食物）
+      function drawCell(x, y, color) {
+        // 定义一个函数 drawCell：用于绘制“单个格子”
+        // 参数 x, y → 传入的格子坐标（注意是基于网格，不是像素）
+        // 参数 color → 这个格子的主体颜色（比如蛇的身体、食物）
+
+        // 把网格坐标换算成像素左上角坐标
+        const px = x * TILE;
+        // px：格子的左上角在 canvas 中的 X 像素位置
+        // x 是“列数”，TILE 是“单个格子的边长像素值”
+        // 例如 x=3 且 TILE=20 → px=60 → 第3列格子的左上角像素位置是 60
+
+        const py = y * TILE;
+        // py：格子的左上角在 canvas 中的 Y 像素位置
+        // y 是“行数”，同理计算方式
+        // 这样就能准确把网格坐标转换为画布上的像素坐标
+
+        // 主体色块
+        ctx.fillStyle = color;
+        // 设置当前填充颜色为传进来的参数 color
+        // ctx.fillStyle 决定了 fillRect 绘制的颜色是什么
+
+        ctx.fillRect(px, py, TILE, TILE);
+        // 在 (px, py) 位置画一个宽 TILE、高 TILE 的实心矩形
+        // 这就是格子的主体 —— 一个完整的小方块
+
+        // 底部一道暗边（质感）
+        ctx.fillStyle = 'rgba(0,0,0,.18)';
+        // 设置填充颜色为半透明黑色（RGBA 表示红绿蓝透明度）
+        // 0,0,0 = 黑色，.18 = 18% 不透明，带点透明效果
+
+        ctx.fillRect(px, py + TILE - 2, TILE, 2);
+        // 在这个格子的底部画一个 2px 高的小矩形（覆盖底边）
+        // 这样会让格子底部有一条“暗边”，增加立体感和层次感
+
+        // 顶部一道高光（质感）
+        ctx.fillStyle = 'rgba(255,255,255,.06)';
+        // 设置为半透明白色（255,255,255 = 白色，透明度 0.06）
+        // 颜色很淡，只是为了增加细微的“亮边”效果
+
+        ctx.fillRect(px, py, TILE, 1);
+        // 在格子的顶部画 1px 高的矩形
+        // 注意这里的高度是 1，不是整个 TILE
+        // 这样顶部就有一道浅浅的亮边，看起来更有像素风质感
+      }
+
+      // 画“完整一帧”：背景+网格 + 食物 + 蛇
+      function drawAll() {
+        drawBase(); // 先画底（背景和网格线），避免旧画面残留
+
+        // 再画食物（前提：food 已经被生成过）
+        if (food) drawCell(food.x, food.y, COL_FOOD);
+        // food 是一个对象 {x:..., y:...}，表示食物在棋盘的坐标
+        // drawCell(坐标x, 坐标y, 颜色) → 把食物画在对应的格子
+        // COL_FOOD 是定义好的食物颜色（例如绿色/红色）
+
+        // 再画蛇（前提：snake 数组已存在且长度 > 0）
+        if (snake && snake.length) {
+          // 遍历蛇的每一节身体，seg 表示当前节，i 表示索引
+          snake.forEach((seg, i) => {
+            const isHead = i === snake.length - 1;
+            // 判断是否为蛇头：索引 i 等于数组最后一个位置 → 蛇头
+
+            drawCell(seg.x, seg.y, isHead ? COL_HEAD : COL_SNAKE);
+            // 如果是蛇头 → 用蛇头颜色 COL_HEAD
+            // 否则（蛇身） → 用普通身体颜色 COL_SNAKE
+            // seg.x 和 seg.y 是这节身体所在的格子坐标
+          });
+        }
+      }
+
+      /* =========================================================
+       六、生成“安全开局”的蛇与随机食物（仅在 start 时生成）
+       ========================================================= */
+
+      // 在棋盘中心附近摆一条 3 段长的蛇，并让它“朝向安全的方向”（开局不贴边）
+      function spawnSafeSnake() {
+        const cx = (COLS / 2) | 0; // 蛇头的初始 X 坐标：取棋盘总列数的一半，再用 |0 向下取整（保证是整数）
+        const cy = (ROWS / 2) | 0; // 蛇头的初始 Y 坐标：取棋盘总行数的一半，同样取整
+
+        const dirs = [
+          // 四个可能的移动方向（每个方向用 x,y 表示）
+          { x: 1, y: 0 }, // 向右移动一格（横向 +1）
+          { x: -1, y: 0 }, // 向左移动一格（横向 -1）
+          { x: 0, y: 1 }, // 向下移动一格（纵向 +1）
+          { x: 0, y: -1 }, // 向上移动一格（纵向 -1）
+        ];
+
+        let d, head, body1, body2; // 定义四个变量：d = 当前方向，head = 蛇头，body1/body2 = 身体两节
+
+        // 最多尝试 10 次，确保生成的蛇不会超出边界
+        for (let k = 0; k < 10; k++) {
+          d = dirs[rnd(dirs.length)];
+          // 随机选择一个方向 d
+          // rnd(dirs.length) 会返回一个 0~3 的随机整数
+          // 例如 rnd(4) = 2 → d = {x:0,y:1} (下)
+
+          head = { x: cx, y: cy };
+          // 蛇头坐标 = 棋盘中心
+
+          body1 = { x: cx - d.x, y: cy - d.y };
+          // 身体第一节：在蛇头的反方向一格（比如蛇头往右 → 身体就在左边）
+
+          body2 = { x: cx - 2 * d.x, y: cy - 2 * d.y };
+          // 身体第二节：在蛇头的反方向两格（蛇尾更远一点）
+
+          if (
+            inBounds(head.x, head.y) && // 检查蛇头是否在棋盘范围内
+            inBounds(body1.x, body1.y) && // 检查身体第一节是否在棋盘范围内
+            inBounds(body2.x, body2.y) // 检查身体第二节是否在棋盘范围内
+          )
+            break; // 如果三节蛇都合法，就退出循环
+        }
+
+        snake = [body2, body1, head];
+        // 蛇的数组（从尾到头），最后一个元素是蛇头
+        // 例如：[{x:5,y:5}, {x:6,y:5}, {x:7,y:5}] → head 在 (7,5)
+
+        dir = d; // 设置当前方向 = 随机选择的方向
+        nextDir = d; // 下一步方向也一样（避免初始时冲突）
+      }
+
+      // 随机放一个“与蛇不重叠”的食物
+      function placeFood() {
+        // 定义一个函数：负责“随机放置食物”在棋盘上
+        let p; // 声明局部变量 p（暂存候选的食物位置），此时未赋值 = undefined
+
+        do {
+          // do...while 循环：至少执行一次大括号内的代码，然后再判断 while 条件
+          p = { x: rnd(COLS), y: rnd(ROWS) }; // 生成一个“随机网格坐标对象”并赋值给 p
+          // { x: ..., y: ... } 是“对象字面量”，有两个属性 x 和 y
+          // rnd(COLS)  → 返回 0 ~ (COLS-1) 的整数，作为列坐标
+          // rnd(ROWS)  → 返回 0 ~ (ROWS-1) 的整数，作为行坐标
+          // 这样就能保证 p 落在棋盘内部任意一个格子上
+        } while ( // while 条件为 true 时，继续“重试生成坐标”；为 false 时跳出循环
+          snake.some((seg) => equal(seg, p)) // snake.some(...)：遍历蛇身数组，只要“有一节”满足条件就返回 true（并立刻停止遍历）
+          // (seg) => equal(seg, p) 是一个箭头函数：
+          //   - seg：当前遍历到的那一节蛇身体（形如 {x:数, y:数}）
+          //   - equal(seg, p)：比较 seg 与 p 的坐标是否相同（通常实现是 seg.x===p.x && seg.y===p.y）
+          // 逻辑含义：
+          //   如果“候选坐标 p 与蛇身体任意一节重叠”，some(...) 返回 true → while(true) → 继续重试
+          //   如果不与任何一节重叠，some(...) 返回 false → while(false) → 跳出循环
+        ); // do...while 结束；此时 p 一定是一个“不与蛇重叠”的安全位置
+
+        food = p; // 把最终选中的安全坐标 p 赋给全局变量 food（记录食物位置）
+      } // 函数结束
+
+      /* =========================================================
+       七、核心一步（step）：更新“状态”，然后由渲染层画出来
+       ========================================================= */
+      function step() {
+        // 1) 应用“缓冲方向”为“当前方向”
+        // dir = 当前真正移动方向；nextDir = 按键缓冲的下一个方向
+        // 这样即使在同一帧快速按多个键，也会按照最后一次的输入更新方向
+        dir = nextDir;
+
+        // 2) 计算“下一步蛇头”的位置
+        const head = snake[snake.length - 1]; // 蛇头是数组最后一个元素
+        const nx = head.x + dir.x; // 新蛇头的 x 坐标 = 当前蛇头的 x + 水平偏移量
+        const ny = head.y + dir.y; // 新蛇头的 y 坐标 = 当前蛇头的 y + 垂直偏移量
+
+        // 3) 碰撞检测
+        const hitWall = !inBounds(nx, ny); // 如果超出边界 => 撞墙
+        const hitSelf = snake.some((seg) => seg.x === nx && seg.y === ny);
+        // 遍历蛇身数组，只要有一节的坐标与新蛇头(nx, ny)相同 => 撞到自己
+        if (hitWall || hitSelf) {
+          // 只要撞墙或撞自己
+          running = false; // 游戏状态标记为停止
+          stopLoop(); // 停止定时器（主循环不再执行）
+          // 刷新历史最佳分数：取当前 best 和 score 的最大值
+          best = Math.max(best, score);
+          bestEl.textContent = best; // 更新界面上显示的 best 分数
+          localStorage.setItem('pixel-snake-best', String(best));
+          // 存到本地浏览器缓存，下次打开还能看到
+
+          // 更新 UI 提示 Game Over
+          statusTitle.textContent = 'GAME OVER';
+          statusHelp.textContent = 'Press Start / Space to Restart';
+          statusWrap.classList.remove('hidden'); // 显示“居中提示框”
+          return; // 返回，结束本次 step() 执行
+        }
+
+        // 4) 没有撞：蛇向前移动
+        // 在蛇数组末尾添加一个新头（坐标 = nx, ny）
+        snake.push({ x: nx, y: ny });
+
+        // 5) 检查是否吃到食物
+        if (nx === food.x && ny === food.y) {
+          // 如果新蛇头和食物重合 => 吃到食物
+          score += 1; // 分数 +1
+          scoreEl.textContent = score; // 更新 UI
+
+          // 每 5 分升级一次，速度加快
+          if (score % 5 === 0) {
+            level += 1; // 升级
+            levelEl.textContent = level; // 更新 UI
+            stepMs = Math.max(minStep, stepMs - 10);
+            // 移动间隔缩短 10ms，最低不低于 minStep（例如 60ms）
+
+            if (timerId) {
+              // 如果循环定时器还在运行
+              stopLoop(); // 停止旧的（速度较慢的）
+              startLoop(); // 开启新的（速度更快的）
+            }
+          }
+
+          // 吃到食物以后，需要重新生成一个新食物
+          placeFood();
+        } else {
+          // 如果没有吃到食物：移除蛇尾
+          // 这样蛇整体长度保持不变（只是向前移动了一格）
+          snake.shift();
+        }
+      }
+
+      /* =========================================================
+       八、主循环：固定时间步（更跟手），每步更新+重绘
+       ========================================================= */
+      function startLoop() {
+        if (timerId) return;
+        // 如果 timerId 已经存在，说明定时器已经开启过了，就直接 return，避免重复开启多个定时器。
+
+        timerId = setInterval(() => {
+          // setInterval 会开启一个“循环定时器”
+          // 它会每隔 stepMs 毫秒执行一次里面的函数。
+
+          step(); // 每一帧，先执行游戏逻辑：蛇移动、碰撞检测、吃食物、得分等。
+          drawAll(); // 然后绘制画面：背景、网格、食物、蛇，刷新到 canvas 上。
+        }, stepMs); // stepMs 是间隔时间（ms），数值越小，蛇移动得越快。
+      }
+
+      function stopLoop() {
+        if (timerId) {
+          // 如果 timerId 有值（定时器正在运行）
+          clearInterval(timerId);
+          // 停止定时器（清除循环）
+
+          timerId = null;
+          // 把 timerId 清空，表示“游戏循环已停止”
+          // 这样下次 startLoop 才能正常重新开启。
+        }
+      }
+
+      /* =========================================================
+       九、唯一的“开始/重开”入口（与按钮/空格共用）
+       ========================================================= */
+      function startGame() {
+        // 重置分数/等级/速度
+        score = 0; // 分数归零（新的一局要重新开始）
+        scoreEl.textContent = score; // 更新网页上显示的分数
+        level = 1; // 关卡重置为 1
+        levelEl.textContent = level; // 更新网页上的关卡显示
+        stepMs = 100; // 初始蛇的移动速度（单位：毫秒；数值越小，移动越快）
+
+        // 生成“安全蛇”与“随机食物”
+        spawnSafeSnake(); // 调用函数生成一条不会立刻死亡的蛇，通常在画布中间偏安全的位置
+        placeFood(); // 调用函数在随机位置放置食物，确保不与蛇重叠
+
+        // 隐藏“READY / GAME OVER”文案，开始循环并绘制
+        statusWrap.classList.add('hidden'); // 把界面中央的提示文字隐藏掉（避免覆盖游戏画面）
+        running = true; // 设置游戏状态为“正在运行”
+        startLoop(); // 开启定时循环（setInterval），让蛇不断移动
+        drawAll(); // 绘制初始画面（背景、网格、蛇、食物）
+      }
+
+      /* =========================================================
+       十、输入：方向键/WASD（运行时立即生效并“立刻走一步”）
+       ========================================================= */
+      function setDirection(dx, dy) {
+        // 🔹 这个函数接收两个参数 dx 和 dy
+        // dx 表示水平移动方向（-1 = 左，0 = 不动，1 = 右）
+        // dy 表示垂直移动方向（-1 = 上，0 = 不动，1 = 下）
+        // 每次按下方向键时，就会调用这个函数来修改蛇的移动方向。
+
+        // ====================== 第 1 步：禁止掉头 ======================
+        // dir 是全局变量，表示蛇当前正在移动的方向，是一个对象 {x:?, y:?}
+        // 如果玩家输入的方向正好是 dir 的反方向（180° 转头），就会导致蛇立刻咬到自己。
+        // 所以我们检测：dx 是否等于 -dir.x，并且 dy 是否等于 -dir.y。
+        // 如果是，则表示用户要掉头，我们直接 return 不做任何处理。
+        const isOpposite = dx === -dir.x && dy === -dir.y;
+        if (isOpposite) return; // 检测成立则立即返回，禁止方向改变。
+
+        // ====================== 第 2 步：缓存新方向 ======================
+        // nextDir 也是全局变量，用来“临时存储玩家的下一步方向”。
+        // 为什么不直接赋值给 dir？
+        // 因为一帧里可能会有多次按键，为了避免逻辑冲突，我们先缓存下来。
+        // 等到下一帧（step 函数执行时），再把 nextDir 应用到真正的 dir。
+        nextDir = { x: dx, y: dy };
+
+        // ====================== 第 3 步：即时执行一步 ======================
+        // running 是全局变量，表示游戏是否正在运行（true = 进行中，false = 暂停/结束）。
+        // 如果游戏正在运行，那么为了提升操作手感，立即执行一次 step()。
+        // step()：让蛇马上前进一步（使用刚才存的 nextDir）。
+        // drawAll()：重新绘制画布（更新蛇、食物、背景）。
+        // 这样玩家按键时能立刻看到蛇移动，不需要等下一次定时器触发，减少延迟感。
+        if (running) {
+          step(); // 蛇立刻走一步
+          drawAll(); // 画面立刻刷新
+        }
+      }
+
+      // 键盘：方向键/WASD 控制方向；空格用于“开始/重新开始”
+      window.addEventListener('keydown', (e) => {
+        const k = e.key.toLowerCase();
+        if (k === 'arrowup' || k === 'w') setDirection(0, -1);
+        if (k === 'arrowdown' || k === 's') setDirection(0, 1);
+        if (k === 'arrowleft' || k === 'a') setDirection(-1, 0);
+        if (k === 'arrowright' || k === 'd') setDirection(1, 0);
+        if (k === ' ') {
+          if (!running) startGame();
+        } // 只有未运行时，空格才触发开始
+      });
+
+      // 给 Start 按钮绑定点击事件
+      btnStart.addEventListener('click', () => {
+        // 如果游戏当前没有在运行（!running = true）
+        if (!running)
+          // 那么就调用 startGame() 来开始一局新游戏
+          startGame();
+      });
+
+      /* =========================================================
+       十一、初始化（只画空棋盘 + READY 文案，不生成蛇与食物）
+       ========================================================= */
+      (function init() {
+        statusTitle.textContent = 'READY';
+        statusHelp.textContent = 'Press Start / Space';
+        statusWrap.classList.remove('hidden'); // 显示居中提示
+
+        // ⚠️ 开场不生成蛇与食物，也不调用 drawAll()（否则会把蛇/食物画出来）
+        // 仅画“空棋盘”（背景 + 网格），让界面有质感又不剧透
+        drawBase();
+      })();
+    </script>
+  </body>
+</html>
